@@ -1357,8 +1357,106 @@ static __attribute__((always_inline)) inline void LED6028_SendByte(uint8_t value
   for (uint8_t mask = 0x80U; mask != 0U; mask >>= 1U) LED6028_SendBit((value & mask) != 0U ? 1U : 0U);
 }
 
+#ifdef KEYFLUX_RGB_ONLY
+/* Isolate the bring-up clock from the external crystal. HSI/2 * 16 = 64MHz.
+ * USB is not used in this test. APB1 /2, TIM4 receives 64MHz. */
+static void KeyFlux_TestClock(void)
+{
+  RCC_OscInitTypeDef osc = {0};
+  RCC_ClkInitTypeDef clk = {0};
+  osc.OscillatorType = RCC_OSCILLATORTYPE_HSI;
+  osc.HSIState = RCC_HSI_ON;
+  osc.HSICalibrationValue = RCC_HSICALIBRATION_DEFAULT;
+  osc.PLL.PLLState = RCC_PLL_ON;
+  osc.PLL.PLLSource = RCC_PLLSOURCE_HSI_DIV2;
+  osc.PLL.PLLMUL = RCC_PLL_MUL16;
+  if (HAL_RCC_OscConfig(&osc) != HAL_OK) Error_Handler();
+  clk.ClockType = RCC_CLOCKTYPE_HCLK | RCC_CLOCKTYPE_SYSCLK |
+                  RCC_CLOCKTYPE_PCLK1 | RCC_CLOCKTYPE_PCLK2;
+  clk.SYSCLKSource = RCC_SYSCLKSOURCE_PLLCLK;
+  clk.AHBCLKDivider = RCC_SYSCLK_DIV1;
+  clk.APB1CLKDivider = RCC_HCLK_DIV2;
+  clk.APB2CLKDivider = RCC_HCLK_DIV1;
+  if (HAL_RCC_ClockConfig(&clk, FLASH_LATENCY_2) != HAL_OK) Error_Handler();
+}
+
+/* TIM4_CH1 on PB6, PWM2 because Q2 inverts the signal.
+ * 80 ticks at 64MHz = 1.25us. Nominal LED high times 406/797ns.
+ * TIM4_UP requests DMA1 channel 7 to update CCR1 preload once per bit.
+ * Two trailing zero compare values drain the preload pipeline. */
+static void KeyFlux_PWMShow(void)
+{
+  static uint16_t pulse[32U * 24U + 2U];
+  GPIO_InitTypeDef gpio = {0};
+  uint32_t n = 0U;
+  uint32_t started;
+  uint32_t flags;
+
+  for (uint32_t led = 0U; led < 32U; ++led)
+    for (uint32_t color = 0U; color < 3U; ++color)
+      for (uint32_t bit = 0x80U; bit != 0U; bit >>= 1U)
+        pulse[n++] = (g_led6028[led][color] & bit) ? 51U : 26U;
+  pulse[n++] = 0U;
+  pulse[n++] = 0U;
+
+  LED6028_DIN_Low();
+  DelayUs(300U);
+  __HAL_RCC_TIM4_CLK_ENABLE();
+  __HAL_RCC_DMA1_CLK_ENABLE();
+  TIM4->CR1 = 0U;
+  TIM4->DIER = 0U;
+  TIM4->CCER = 0U;
+  TIM4->PSC = 0U;
+  TIM4->ARR = 79U;
+  TIM4->CCMR1 = (7U << 4U) | TIM_CCMR1_OC1PE;
+  TIM4->CCR1 = 0U;
+  TIM4->EGR = TIM_EGR_UG;
+  TIM4->SR = 0U;
+  TIM4->CCER = TIM_CCER_CC1E;
+  gpio.Pin = LED6028_PIN;
+  gpio.Mode = GPIO_MODE_AF_PP;
+  gpio.Speed = GPIO_SPEED_FREQ_HIGH;
+  HAL_GPIO_Init(LED6028_GPIO_PORT, &gpio);
+
+  DMA1_Channel7->CCR = 0U;
+  DMA1->IFCR = DMA_IFCR_CGIF7;
+  DMA1_Channel7->CPAR = (uint32_t)(uintptr_t)&TIM4->CCR1;
+  DMA1_Channel7->CMAR = (uint32_t)(uintptr_t)&pulse[1];
+  DMA1_Channel7->CNDTR = n - 1U;
+  DMA1_Channel7->CCR = DMA_CCR_DIR | DMA_CCR_MINC | DMA_CCR_PSIZE_0 |
+                       DMA_CCR_MSIZE_0 | DMA_CCR_PL_1;
+  TIM4->CCR1 = pulse[0];
+  DMA1_Channel7->CCR |= DMA_CCR_EN;
+  TIM4->DIER = TIM_DIER_UDE;
+  started = DWT->CYCCNT;
+  TIM4->CR1 = TIM_CR1_CEN;
+  do
+  {
+    flags = DMA1->ISR;
+  } while (((flags & (DMA_ISR_TCIF7 | DMA_ISR_TEIF7)) == 0U) &&
+           ((uint32_t)(DWT->CYCCNT - started) < 320000U));
+
+  TIM4->DIER = 0U;
+  DMA1_Channel7->CCR = 0U;
+  DMA1->IFCR = DMA_IFCR_CGIF7;
+  /* Force LED DIN low (MCU pin high) even on a DMA error/timeout. */
+  TIM4->CCR1 = 0U;
+  TIM4->EGR = TIM_EGR_UG;
+  TIM4->CR1 = 0U;
+  TIM4->SR = 0U;
+  gpio.Mode = GPIO_MODE_OUTPUT_PP;
+  LED6028_DIN_Low();
+  HAL_GPIO_Init(LED6028_GPIO_PORT, &gpio);
+  TIM4->CCER = 0U;
+  DelayUs(300U);
+}
+#endif
+
 static void LED6028_Show(void)
 {
+#ifdef KEYFLUX_RGB_ONLY
+  KeyFlux_PWMShow();
+#else
   uint32_t primask;
   LED6028_DIN_Low();
   DelayUs(LED6028_RESET_US);
@@ -1369,6 +1467,7 @@ static void LED6028_Show(void)
   LED6028_DIN_Low();
   if (primask == 0U) __enable_irq();
   DelayUs(LED6028_RESET_US);
+#endif
 }
 
 /* Standard RGB color wheel: 0..255 -> red/green/blue. */
@@ -1501,20 +1600,26 @@ int main(void)
   /* KeyFlux_Arrow U25 PB6 -> Q2 inverter -> 15 LEDs -> KeyFlux_Num 17 LEDs.
    * No USB, UART, I2C or settings flash access during hardware bring-up. */
   HAL_Init();
-  SystemClock_Config();
+  KeyFlux_TestClock();
   CycleCounter_Init();
   LED6028_Init();
   HAL_Delay(100U);
   while (1)
   {
-    /* Low current: green on Arrow, blue on Num; swap every 2 seconds. */
-    uint8_t swap = (uint8_t)((HAL_GetTick() / 2000U) & 1U);
+    /* 4s board color check, then 8s single pixel chase. */
+    uint32_t phase = HAL_GetTick() % 12000U;
     LED6028_SetAll(0U, 0U, 0U);
-    for (uint8_t i = 0U; i < 32U; ++i)
+    if (phase < 4000U)
     {
-      uint8_t green = (uint8_t)(((i < 15U) != (swap != 0U)) ? 24U : 0U);
-      LED6028_SetPixel(i, 0U, green, (green != 0U) ? 0U : 24U);
+      uint8_t swap = (uint8_t)(phase / 2000U);
+      for (uint8_t i = 0U; i < 32U; ++i)
+      {
+        uint8_t green = (uint8_t)(((i < 15U) != (swap != 0U)) ? 24U : 0U);
+        LED6028_SetPixel(i, 0U, green, (green != 0U) ? 0U : 24U);
+      }
     }
+    else
+      LED6028_SetPixel((uint8_t)((phase - 4000U) / 250U), 24U, 0U, 0U);
     LED6028_Show();
     HAL_Delay(50U);
   }
