@@ -1497,6 +1497,28 @@ static void LED6028_BreathService(uint32_t now)
 
 int main(void)
 {
+#ifdef KEYFLUX_RGB_ONLY
+  /* KeyFlux_Arrow U25 PB6 -> Q2 inverter -> 15 LEDs -> KeyFlux_Num 17 LEDs.
+   * No USB, UART, I2C or settings flash access during hardware bring-up. */
+  HAL_Init();
+  SystemClock_Config();
+  CycleCounter_Init();
+  LED6028_Init();
+  HAL_Delay(100U);
+  while (1)
+  {
+    /* Low current: green on Arrow, blue on Num; swap every 2 seconds. */
+    uint8_t swap = (uint8_t)((HAL_GetTick() / 2000U) & 1U);
+    LED6028_SetAll(0U, 0U, 0U);
+    for (uint8_t i = 0U; i < 32U; ++i)
+    {
+      uint8_t green = (uint8_t)(((i < 15U) != (swap != 0U)) ? 24U : 0U);
+      LED6028_SetPixel(i, 0U, green, (green != 0U) ? 0U : 24U);
+    }
+    LED6028_Show();
+    HAL_Delay(50U);
+  }
+#else
   uint32_t last_scan_tick = 0U;
   uint32_t last_log_tick = 0U;
   uint32_t last_mcp_retry_tick = 0U;
@@ -1589,6 +1611,7 @@ int main(void)
       printf(" frame=%d\r\n", frame);
     }
   }
+#endif
 }
 
 void SystemClock_Config(void)

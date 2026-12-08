@@ -66,3 +66,9 @@ target_link_libraries(${CMAKE_PROJECT_NAME}
 
     # Add user defined libraries
 )
+
+# Isolated KeyFlux RGB bring-up (legacy keyboard firmware is not compatible with new expanders).
+option(KEYFLUX_RGB_ONLY "Run KeyFlux RGB-only hardware test" ON)
+if(KEYFLUX_RGB_ONLY)
+    target_compile_definitions(${CMAKE_PROJECT_NAME} PRIVATE KEYFLUX_RGB_ONLY=1)
+endif()
