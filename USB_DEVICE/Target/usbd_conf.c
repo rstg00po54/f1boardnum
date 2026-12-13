@@ -39,6 +39,9 @@
 /* USER CODE END PV */
 
 PCD_HandleTypeDef hpcd_USB_FS;
+volatile uint32_t g_usb_reset_count;
+volatile uint32_t g_usb_setup_count;
+volatile uint32_t g_usb_sof_count;
 void Error_Handler(void);
 
 /* USER CODE BEGIN 0 */
@@ -115,6 +118,7 @@ static void PCD_SetupStageCallback(PCD_HandleTypeDef *hpcd)
 void HAL_PCD_SetupStageCallback(PCD_HandleTypeDef *hpcd)
 #endif /* USE_HAL_PCD_REGISTER_CALLBACKS */
 {
+  g_usb_setup_count++;
   USBD_LL_SetupStage((USBD_HandleTypeDef*)hpcd->pData, (uint8_t *)hpcd->Setup);
 }
 
@@ -159,6 +163,7 @@ static void PCD_SOFCallback(PCD_HandleTypeDef *hpcd)
 void HAL_PCD_SOFCallback(PCD_HandleTypeDef *hpcd)
 #endif /* USE_HAL_PCD_REGISTER_CALLBACKS */
 {
+  g_usb_sof_count++;
   USBD_LL_SOF((USBD_HandleTypeDef*)hpcd->pData);
 }
 
@@ -174,6 +179,7 @@ void HAL_PCD_ResetCallback(PCD_HandleTypeDef *hpcd)
 #endif /* USE_HAL_PCD_REGISTER_CALLBACKS */
 {
   USBD_SpeedTypeDef speed = USBD_SPEED_FULL;
+  g_usb_reset_count++;
 
   if ( hpcd->Init.speed != PCD_SPEED_FULL)
   {
