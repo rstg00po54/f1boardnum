@@ -38,9 +38,10 @@ extern USBD_HandleTypeDef hUsbDeviceFS;
 #define KEY_BACKSPACE_COL            0U
 #define MCP23008_POLL_PERIOD_MS     1000U
 
-/* MCP23017 shares the MCP23008 address range. The existing six
- * keyboard addresses must not be accessed with the MCP23017 map.
- * Probe only the unassigned addresses; BANK=0 is the reset default. */
+/* Current hardware uses MCP23017 only. Keep the legacy keyboard code
+ * for reference, but never access it in MCP23017 diagnostic mode. */
+#define LEGACY_MCP23008_ENABLE       0U
+#define MCP23017_POLL_PERIOD_MS      1000U
 #define MCP23017_ADDR_FIRST          0x20U
 #define MCP23017_ADDR_LAST           0x27U
 #define MCP23017_REG_GPIOA           0x12U
@@ -1091,13 +1092,7 @@ static void MCP23017_ScanBus(void)
 
   for (uint8_t addr = MCP23017_ADDR_FIRST; addr <= MCP23017_ADDR_LAST; addr++)
   {
-    uint8_t reserved = 0U;
     uint8_t a = 0U, b = 0U;
-
-    for (uint8_t i = 0U; i < MCP23008_COUNT; i++)
-      if (g_mcp_addrs[i] == addr) reserved = 1U;
-
-    if (reserved != 0U) continue;
 
     if (SoftI2C_Probe(addr) == 0U)
     {
@@ -1118,7 +1113,7 @@ static void MCP23017_ScanBus(void)
     }
   }
 
-  printf("[MCP23017] %u candidate address(es) responding\r\n", (unsigned int)found);
+  printf("[MCP23017] %u/8 address(es) responding\r\n", (unsigned int)found);
 }
 
 static const char *Keyboard_KeyName(uint8_t hid, uint8_t mod)
@@ -1579,20 +1574,33 @@ int main(void)
   LED6028_Init();
   HAL_Delay(100U);
 
-  /* Enumerate all possible MCP23008 addresses before configuring the boards. */
-  MCP23008_ScanBus();
-  (void)MCP23008_InitAll();
-  MCP23008_PollAll();
-  MCP23017_ScanBus();
+  if (LEGACY_MCP23008_ENABLE != 0U)
+  {
+    MCP23008_ScanBus();
+    (void)MCP23008_InitAll();
+    MCP23008_PollAll();
+  }
+  else
+  {
+    MCP23017_ScanBus();
+  }
+  last_mcp_poll_tick = HAL_GetTick();
 
   printf("\r\n========================================\r\n");
-  printf("MultiPad 6-board keyboard start\r\n");
+  printf("MultiPad MCP23017 diagnostic firmware\r\n");
   printf("MCU              : STM32F103C8T6\r\n");
   printf("SystemCoreClock  : %lu Hz\r\n", (unsigned long)SystemCoreClock);
   printf("USB              : PA11 D- / PA12 D+\r\n");
-  printf("MCP23008         : 0x20 direction, 0x23 left1, 0x24 left2, 0x22 left3, 0x21 left4, 0x27 extra\r\n");
-  printf("MCP ready        : %u/%u\r\n", (unsigned int)g_mcp_found_count, (unsigned int)MCP23008_COUNT);
-  printf("Keys             : %u mapped keys\r\n", (unsigned int)KEY_COUNT);
+  if (LEGACY_MCP23008_ENABLE != 0U)
+  {
+    printf("MCP23008 ready   : %u/%u\r\n", (unsigned int)g_mcp_found_count, (unsigned int)MCP23008_COUNT);
+    printf("Keys             : %u mapped keys\r\n", (unsigned int)KEY_COUNT);
+  }
+  else
+  {
+    printf("MCP23017         : 0x20-0x27, PB8 SCL / PB9 SDA\r\n");
+    printf("Keys             : matrix scan disabled (diagnostic mode)\r\n");
+  }
   printf("RGB              : PB6 GPIO bit-bang, %u LEDs\r\n", (unsigned int)LED6028_COUNT);
   printf("========================================\r\n");
 
@@ -1601,7 +1609,8 @@ int main(void)
     uint32_t now = HAL_GetTick();
     frame++;
 
-    if ((uint32_t)(now - last_scan_tick) >= KEY_SCAN_PERIOD_MS)
+    if ((LEGACY_MCP23008_ENABLE != 0U) &&
+        ((uint32_t)(now - last_scan_tick) >= KEY_SCAN_PERIOD_MS))
     {
       last_scan_tick = now;
       Keyboard_Scan();
@@ -1612,14 +1621,16 @@ int main(void)
     WebHID_Service();
     LED6028_BreathService(now);
 
-    if ((uint32_t)(now - last_mcp_poll_tick) >= MCP23008_POLL_PERIOD_MS)
+    if ((uint32_t)(now - last_mcp_poll_tick) >=
+        ((LEGACY_MCP23008_ENABLE != 0U) ? MCP23008_POLL_PERIOD_MS : MCP23017_POLL_PERIOD_MS))
     {
       last_mcp_poll_tick = now;
-      MCP23008_PollAll();
-      MCP23017_ScanBus();
+      if (LEGACY_MCP23008_ENABLE != 0U) MCP23008_PollAll();
+      else MCP23017_ScanBus();
     }
 
-    if ((g_mcp_found_count < MCP23008_COUNT) && ((uint32_t)(now - last_mcp_retry_tick) >= 1000U))
+    if ((LEGACY_MCP23008_ENABLE != 0U) && (g_mcp_found_count < MCP23008_COUNT) &&
+        ((uint32_t)(now - last_mcp_retry_tick) >= 1000U))
     {
       last_mcp_retry_tick = now;
       printf("[I2C] MCP online=%u/%u, recovering bus (PB8 SCL=%u, PB9 SDA=%u)\r\n",
@@ -1630,7 +1641,8 @@ int main(void)
       (void)MCP23008_InitAll();
     }
 
-    if ((uint32_t)(now - last_log_tick) >= 1000U)
+    if ((LEGACY_MCP23008_ENABLE != 0U) &&
+        ((uint32_t)(now - last_log_tick) >= 1000U))
     {
       last_log_tick = now;
       printf("[%lu ms] USB=%s MCP=%u/%u",
