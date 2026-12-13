@@ -23,6 +23,9 @@ UART_HandleTypeDef huart1;
 
 /* USER CODE BEGIN PV */
 extern USBD_HandleTypeDef hUsbDeviceFS;
+extern volatile uint32_t g_usb_reset_count;
+extern volatile uint32_t g_usb_setup_count;
+extern volatile uint32_t g_usb_sof_count;
 
 #define KEY_SCAN_PERIOD_MS             2U
 #define KEY_DEBOUNCE_COUNT             1U
@@ -1740,6 +1743,14 @@ static void USB_PrintStatus(void)
   printf("[USB] %s addr=%u cfg=%lu DADDR=%04X ISTR=%04X CNTR=%04X FNR=%04X\r\n",
          state, daddr & 0x7FU, (unsigned long)hUsbDeviceFS.dev_config,
          daddr, istr, cntr, fnr);
+  printf("[USB PHY] DP=%u DM=%u GPIO_DP=%u GPIO_DM=%u EF=%u RESET=%lu SETUP=%lu SOF=%lu EP0=%04X\r\n",
+         (unsigned int)((fnr & USB_FNR_RXDP) != 0U),
+         (unsigned int)((fnr & USB_FNR_RXDM) != 0U),
+         (unsigned int)((GPIOA->IDR & GPIO_PIN_12) != 0U),
+         (unsigned int)((GPIOA->IDR & GPIO_PIN_11) != 0U),
+         (unsigned int)((daddr & USB_DADDR_EF) != 0U),
+         (unsigned long)g_usb_reset_count, (unsigned long)g_usb_setup_count,
+         (unsigned long)g_usb_sof_count, (unsigned int)USB->EP0R);
 }
 
 static void USB_ForceReenumeration(void)
