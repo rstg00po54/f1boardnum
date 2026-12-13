@@ -483,6 +483,7 @@ static void RGB_StoreLoad(void);
 static uint8_t RGB_StoreSave(void);
 static uint8_t RGB_StoreMatchesCurrent(void);
 static void USB_ForceReenumeration(void);
+static void USB_PrintStatus(void);
 static void Keyboard_UpdateLEDs(uint32_t now);
 static void LED6028_Init(void);
 static void LED6028_SetPixel(uint8_t index, uint8_t red, uint8_t green, uint8_t blue);
@@ -1619,14 +1620,21 @@ int main(void)
 
     Keyboard_USBService();
     WebHID_Service();
-    LED6028_BreathService(now);
+    /* RGB bit-banging masks all IRQs for roughly 3 ms per frame.
+     * Give EP0 exclusive interrupt access until USB is configured. */
+    if (hUsbDeviceFS.dev_state == USBD_STATE_CONFIGURED)
+      LED6028_BreathService(now);
 
     if ((uint32_t)(now - last_mcp_poll_tick) >=
         ((LEGACY_MCP23008_ENABLE != 0U) ? MCP23008_POLL_PERIOD_MS : MCP23017_POLL_PERIOD_MS))
     {
       last_mcp_poll_tick = now;
       if (LEGACY_MCP23008_ENABLE != 0U) MCP23008_PollAll();
-      else MCP23017_ScanBus();
+      else
+      {
+        USB_PrintStatus();
+        MCP23017_ScanBus();
+      }
     }
 
     if ((LEGACY_MCP23008_ENABLE != 0U) && (g_mcp_found_count < MCP23008_COUNT) &&
@@ -1712,6 +1720,28 @@ static void MX_USART1_UART_Init(void)
  * Only call before MX_USB_DEVICE_Init(); NEVER while the USB peripheral
  * is active.  This does not depend on browser state or RGB mode.
  */
+static void USB_PrintStatus(void)
+{
+  const char *state;
+  const unsigned int dev_state = hUsbDeviceFS.dev_state;
+  const unsigned int daddr = USB->DADDR;
+  const unsigned int istr = USB->ISTR;
+  const unsigned int fnr = USB->FNR;
+  const unsigned int cntr = USB->CNTR;
+
+  switch (dev_state)
+  {
+    case USBD_STATE_DEFAULT: state = "DEFAULT"; break;
+    case USBD_STATE_ADDRESSED: state = "ADDRESSED"; break;
+    case USBD_STATE_CONFIGURED: state = "CONFIGURED"; break;
+    case USBD_STATE_SUSPENDED: state = "SUSPENDED"; break;
+    default: state = "UNKNOWN"; break;
+  }
+  printf("[USB] %s addr=%u cfg=%lu DADDR=%04X ISTR=%04X CNTR=%04X FNR=%04X\r\n",
+         state, daddr & 0x7FU, (unsigned long)hUsbDeviceFS.dev_config,
+         daddr, istr, cntr, fnr);
+}
+
 static void USB_ForceReenumeration(void)
 {
   GPIO_InitTypeDef gpio = {0};
