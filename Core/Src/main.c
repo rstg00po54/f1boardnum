@@ -38,6 +38,14 @@ extern USBD_HandleTypeDef hUsbDeviceFS;
 #define KEY_BACKSPACE_COL            0U
 #define MCP23008_POLL_PERIOD_MS     1000U
 
+/* MCP23017 shares the MCP23008 address range. The existing six
+ * keyboard addresses must not be accessed with the MCP23017 map.
+ * Probe only the unassigned addresses; BANK=0 is the reset default. */
+#define MCP23017_ADDR_FIRST          0x20U
+#define MCP23017_ADDR_LAST           0x27U
+#define MCP23017_REG_GPIOA           0x12U
+#define MCP23017_REG_GPIOB           0x13U
+
 #define MCP23008_ADDR_FIRST          0x20U
 #define MCP23008_ADDR_LAST           0x27U
 #define MCP23008_COUNT                  6U
@@ -461,6 +469,7 @@ static uint8_t SoftI2C_ReadReg(uint8_t addr7, uint8_t reg, uint8_t *value);
 static uint8_t MCP23008_CountReady(void);
 static uint8_t MCP23008_InitAll(void);
 static void MCP23008_PollAll(void);
+static void MCP23017_ScanBus(void);
 static void Keyboard_Init(void);
 static void Keyboard_Scan(void);
 static uint8_t Keyboard_KeyDown(uint8_t addr, uint8_t row, uint8_t col);
@@ -1064,6 +1073,54 @@ static void MCP23008_PollAll(void)
   printf("\r\n");
 }
 
+/* Diagnostic scan only: no direction, output or pull-up configuration.
+ * ACK identifies a responding address, not a particular chip model.
+ * Reading GPIO assumes the MCP23017 default BANK=0 register map. */
+static void MCP23017_ScanBus(void)
+{
+  uint8_t found = 0U;
+  const uint32_t bus_pins = SOFT_I2C_SCL_PIN | SOFT_I2C_SDA_PIN;
+
+  if ((SOFT_I2C_PORT->IDR & bus_pins) != bus_pins)
+  {
+    printf("[MCP23017] I2C bus not idle (SCL=%u SDA=%u)\r\n",
+           (unsigned int)((SOFT_I2C_PORT->IDR & SOFT_I2C_SCL_PIN) != 0U),
+           (unsigned int)((SOFT_I2C_PORT->IDR & SOFT_I2C_SDA_PIN) != 0U));
+    return;
+  }
+
+  for (uint8_t addr = MCP23017_ADDR_FIRST; addr <= MCP23017_ADDR_LAST; addr++)
+  {
+    uint8_t reserved = 0U;
+    uint8_t a = 0U, b = 0U;
+
+    for (uint8_t i = 0U; i < MCP23008_COUNT; i++)
+      if (g_mcp_addrs[i] == addr) reserved = 1U;
+
+    if (reserved != 0U) continue;
+
+    if (SoftI2C_Probe(addr) == 0U)
+    {
+      printf("[MCP23017] 0x%02X MISS\r\n", (unsigned int)addr);
+      continue;
+    }
+
+    found++;
+    if ((SoftI2C_ReadReg(addr, MCP23017_REG_GPIOA, &a) != 0U) &&
+        (SoftI2C_ReadReg(addr, MCP23017_REG_GPIOB, &b) != 0U))
+    {
+      printf("[MCP23017] 0x%02X ACK (candidate) GPA=0x%02X GPB=0x%02X\r\n",
+             (unsigned int)addr, (unsigned int)a, (unsigned int)b);
+    }
+    else
+    {
+      printf("[MCP23017] 0x%02X ACK, GPIO read failed\r\n", (unsigned int)addr);
+    }
+  }
+
+  printf("[MCP23017] %u candidate address(es) responding\r\n", (unsigned int)found);
+}
+
 static const char *Keyboard_KeyName(uint8_t hid, uint8_t mod)
 {
   if (mod == HID_MOD_LCTRL) return "LCTRL";
@@ -1526,6 +1583,7 @@ int main(void)
   MCP23008_ScanBus();
   (void)MCP23008_InitAll();
   MCP23008_PollAll();
+  MCP23017_ScanBus();
 
   printf("\r\n========================================\r\n");
   printf("MultiPad 6-board keyboard start\r\n");
@@ -1558,6 +1616,7 @@ int main(void)
     {
       last_mcp_poll_tick = now;
       MCP23008_PollAll();
+      MCP23017_ScanBus();
     }
 
     if ((g_mcp_found_count < MCP23008_COUNT) && ((uint32_t)(now - last_mcp_retry_tick) >= 1000U))
